@@ -1,0 +1,58 @@
+services:
+  target-db:
+    image: postgres:16-alpine
+    container_name: jit-target-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: payments_db
+      POSTGRES_USER: pg_master
+      POSTGRES_PASSWORD: super_secret_master_password
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - target_db_data:/var/lib/postgresql/data
+      - ./target-init.sql:/docker-entrypoint-initdb.d/01-target-init.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "pg_master", "-d", "payments_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  broker-db:
+    image: postgres:16-alpine
+    container_name: jit-broker-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: broker_state
+      POSTGRES_USER: broker_app
+      POSTGRES_PASSWORD: broker_internal_password
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - broker_db_data:/var/lib/postgresql/data
+      - ./broker-schema.sql:/docker-entrypoint-initdb.d/01-broker-schema.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "broker_app", "-d", "broker_state"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: jit-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  target_db_data:
+  broker_db_data:
+  redis_data:
