@@ -125,20 +125,26 @@ async function checkUnrevealedFlag(row) {
   }
 }
 
-function buildPostgresUri({ host, port, database, username, password }) {
+function buildPostgresUri({
+  host,
+  port,
+  database,
+  username,
+  password,
+  sslMode,
+}) {
   const encodedUser = encodeURIComponent(username);
   const encodedPass = encodeURIComponent(password);
   const encodedDb = encodeURIComponent(database);
-  return `postgresql://${encodedUser}:${encodedPass}@${host}:${port}/${encodedDb}`;
+  const baseUri = `postgresql://${encodedUser}:${encodedPass}@${host}:${port}/${encodedDb}`;
+  if (sslMode && sslMode !== 'disable') {
+    return `${baseUri}?sslmode=${encodeURIComponent(sslMode)}`;
+  }
+  return baseUri;
 }
 
-// Every requests endpoint requires a valid Bearer JWT
 router.use(authenticate);
 
-/**
- * GET /api/requests
- * Admins see all requests; developers see only their own requests.
- */
 router.get(
   '/',
   apiRateLimiter,
@@ -193,10 +199,6 @@ router.get(
   }
 );
 
-/**
- * GET /api/requests/:id
- * Returns one request if the caller is an admin or the original requester.
- */
 router.get(
   '/:id',
   apiRateLimiter,
@@ -228,10 +230,6 @@ router.get(
   }
 );
 
-/**
- * POST /api/requests
- * Step 1: Submit a ticket-tied access request (PENDING; no DB login created yet).
- */
 router.post(
   '/',
   requireRole(ROLES.DEVELOPER, ROLES.ADMIN),
@@ -287,11 +285,6 @@ router.post(
   }
 );
 
-/**
- * POST /api/requests/:id/approve
- * Step 2 & 3: Admin approves ticket, blocks self-approval, mints temp Postgres role,
- * encrypts password in Redis for single-use reveal, and schedules ZSET expiry.
- */
 router.post(
   '/:id/approve',
   requireRole(ROLES.ADMIN),
@@ -336,13 +329,11 @@ router.post(
           );
         }
 
-        // Mint temporary least-privilege login on target PostgreSQL database
         provisioned = await createEphemeralUser({
           ttlMinutes: Number(requestRow.ttl_minutes),
           accessLevel: requestRow.access_level,
         });
 
-        // Encrypt & store one-time password + ZSET deadline in Redis
         await registerActiveLease(
           id,
           provisioned.password,
@@ -387,7 +378,6 @@ router.post(
         request: formatRequestRow(updatedRow, true),
       });
     } catch (err) {
-      // Compensating cleanup if provisioning/Redis succeeded before Broker DB commit
       if (!committed) {
         if (leaseRegistered) {
           await clearLease(id).catch((cleanupErr) => {
@@ -415,10 +405,6 @@ router.post(
   }
 );
 
-/**
- * POST /api/requests/:id/reject
- * Admin rejects a PENDING ticket request (no DB login is created).
- */
 router.post(
   '/:id/reject',
   requireRole(ROLES.ADMIN),
@@ -489,11 +475,6 @@ router.post(
   }
 );
 
-/**
- * POST /api/requests/:id/reveal
- * Step 3 (Burn-after-reading): atomically retrieves and deletes the encrypted password
- * from Redis so only the requester sees it once.
- */
 router.post(
   '/:id/reveal',
   sensitiveActionRateLimiter,
@@ -564,7 +545,6 @@ router.post(
           );
         }
 
-        // Atomic Redis GET + DEL
         const password = await consumeOneTimeSecret(id);
         if (!password) {
           throw createHttpError(
@@ -611,12 +591,14 @@ router.post(
         database: env.TARGET_DB_NAME,
         username: revealed.username,
         password: revealed.password,
+        sslMode: env.TARGET_DB_SSLMODE,
         connectionUri: buildPostgresUri({
           host: env.TARGET_DB_PUBLIC_HOST,
           port: env.TARGET_DB_PUBLIC_PORT,
           database: env.TARGET_DB_NAME,
           username: revealed.username,
           password: revealed.password,
+          sslMode: env.TARGET_DB_SSLMODE,
         }),
       };
 
@@ -635,11 +617,6 @@ router.post(
   }
 );
 
-/**
- * POST /api/requests/:id/revoke
- * Step 5 (Kill-switch): Requester clicks "Done" or Admin clicks "Revoke".
- * Immediately terminates active DB sessions, drops the role, and logs revocation.
- */
 router.post(
   '/:id/revoke',
   sensitiveActionRateLimiter,

@@ -4,23 +4,17 @@ import { decryptSecret } from '../services/crypto.js';
 
 const { Pool, Client } = pg;
 
-// Persistent pool for the broker's own state database (users, requests, audit log)
 export const brokerPool = new Pool({
   connectionString: env.BROKER_DB_URL,
   max: 10,
   idleTimeoutMillis: 30_000,
-  connectionTimeoutMillis: 5_000,
+  connectionTimeoutMillis: 15_000,
 });
 
-// Prevent unhandled 'error' events on idle clients from crashing the process
 brokerPool.on('error', (err) => {
   console.error('[db:broker] Unexpected idle client error:', err.message);
 });
 
-/**
- * Runs a callback inside an atomic PostgreSQL transaction on the Broker DB.
- * Used when updating access_requests and appending to the hash-chained audit_log together.
- */
 export async function withBrokerTransaction(callback) {
   const client = await brokerPool.connect();
   try {
@@ -40,20 +34,15 @@ export async function withBrokerTransaction(callback) {
   }
 }
 
-/**
- * Decrypts the hidden Target DB master DSN on demand, opens a short-lived
- * privileged connection strictly for role provisioning or revocation, and closes it immediately.
- */
 export async function withTargetClient(callback) {
   let decryptedDsn = decryptSecret(env.TARGET_DB_ENCRYPTED_DSN);
 
   const client = new Client({
     connectionString: decryptedDsn,
-    connectionTimeoutMillis: 5_000,
-    statement_timeout: 10_000,
+    connectionTimeoutMillis: 15_000,
+    statement_timeout: 15_000,
   });
 
-  // Drop local reference to the plaintext DSN immediately after passing it to Client
   decryptedDsn = null;
 
   try {

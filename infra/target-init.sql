@@ -83,13 +83,18 @@ VALUES
   ('44444444-4444-4444-8444-444444444402', '11111111-1111-4111-8111-111111111102', 'GATEWAY_B', 'placeholder_value_blocked_for_jit_role', '2026-12-16T12:00:00Z')
 ON CONFLICT (id) DO NOTHING;
 
-REVOKE ALL ON DATABASE payments_db FROM PUBLIC;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM jit_readonly;
 
-GRANT CONNECT ON DATABASE payments_db TO jit_readonly;
+DO $$
+BEGIN
+  EXECUTE format('REVOKE ALL ON DATABASE %I FROM PUBLIC', current_database());
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO jit_readonly', current_database());
+END
+$$;
+
 GRANT USAGE ON SCHEMA public TO jit_readonly;
 GRANT SELECT ON TABLE merchants, transactions, refunds TO jit_readonly;
 REVOKE ALL ON TABLE provider_secrets FROM PUBLIC, jit_readonly;

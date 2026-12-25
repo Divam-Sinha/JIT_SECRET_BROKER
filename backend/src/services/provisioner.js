@@ -24,10 +24,6 @@ function assertValidUsername(username) {
   }
 }
 
-/**
- * Mints a temporary, least-privilege PostgreSQL login on the target database.
- * Runs inside a transaction so a half-configured role can never be left behind.
- */
 export async function createEphemeralUser({
   ttlMinutes,
   accessLevel = 'READ_ONLY',
@@ -51,7 +47,6 @@ export async function createEphemeralUser({
   const expiresAt = new Date(Date.now() + ttlMinutes * 60 * 1000);
 
   return withTargetClient(async (client) => {
-    // Ensure the least-privilege base role from target-init.sql exists
     const roleCheck = await client.query(
       'SELECT 1 FROM pg_roles WHERE rolname = $1;',
       [baseRole]
@@ -70,7 +65,6 @@ export async function createEphemeralUser({
       try {
         await client.query('BEGIN');
 
-        // 1. Create ephemeral role with Postgres-enforced VALID UNTIL failsafe & connection cap
         await client.query(
           format(
             'CREATE ROLE %I LOGIN PASSWORD %L CONNECTION LIMIT 5 VALID UNTIL %L IN ROLE %I;',
@@ -81,7 +75,6 @@ export async function createEphemeralUser({
           )
         );
 
-        // 2. Enforce read-only transactions directly on the ephemeral user
         if (accessLevel === 'READ_ONLY') {
           await client.query(
             format(
@@ -91,7 +84,6 @@ export async function createEphemeralUser({
           );
         }
 
-        // 3. Guard production DB from runaway queries by this temporary login
         await client.query(
           format("ALTER ROLE %I SET statement_timeout = '30s';", username)
         );
@@ -111,7 +103,6 @@ export async function createEphemeralUser({
           console.error('[provisioner] Rollback failed:', rollbackErr.message);
         }
 
-        // 42710 = duplicate_object (extremely rare random username collision)
         if (err.code === '42710' && attempt < maxAttempts) {
           continue;
         }
@@ -123,10 +114,6 @@ export async function createEphemeralUser({
   });
 }
 
-/**
- * Blocks reconnects, terminates all active psql/DBeaver sessions, cleans up owned grants,
- * and drops the temporary PostgreSQL role. Safe to call multiple times (idempotent).
- */
 export async function revokeEphemeralUser(username) {
   assertValidUsername(username);
 
@@ -139,10 +126,8 @@ export async function revokeEphemeralUser(username) {
       return { existed: false, terminatedSessions: 0 };
     }
 
-    // 1. Prevent immediate reconnects from DBeaver / connection pools
     await client.query(format('ALTER ROLE %I NOLOGIN;', username));
 
-    // 2. Force-terminate all active sessions for this temporary user
     const killRes = await client.query(
       `
       SELECT COUNT(*)::int AS terminated
@@ -158,7 +143,6 @@ export async function revokeEphemeralUser(username) {
     );
     const terminatedSessions = killRes.rows[0]?.terminated ?? 0;
 
-    // 3. Brief drain wait so terminated backends finish releasing locks before DROP ROLE
     if (terminatedSessions > 0) {
       for (let i = 0; i < 5; i += 1) {
         const activeRes = await client.query(
@@ -177,7 +161,22 @@ export async function revokeEphemeralUser(username) {
       }
     }
 
-    // 4. Clean up any privileges/temp objects and drop the role
+    const roleMetaRes = await client.query(
+      'SELECT current_user AS role_name, rolsuper FROM pg_roles WHERE rolname = current_user;'
+    );
+    const currentRoleName = roleMetaRes.rows[0]?.role_name;
+    const isSuperuser = Boolean(roleMetaRes.rows[0]?.rolsuper);
+
+    if (!isSuperuser && currentRoleName) {
+      await client.query(
+        format(
+          'GRANT %I TO %I WITH INHERIT TRUE, SET TRUE;',
+          username,
+          currentRoleName
+        )
+      );
+    }
+
     await client.query(format('DROP OWNED BY %I;', username));
     await client.query(format('DROP ROLE IF EXISTS %I;', username));
 
